@@ -1821,7 +1821,7 @@ on('msgRegenBtn', 'click', () => {
 
 // ---- 长期记忆：聊得够长，就把更早的内容整理成摘要 ----
 async function maybeSummarize(charId) {
-    if (!API_KEY || summarizing[charId]) return;
+    if (!(window.memReady ? memReady() : API_KEY) || summarizing[charId]) return;
     const c = getChar(charId); if (!c) return;
     const hist = c.chatHistory || [], len = hist.length;
     const mem = c.memory || { text: '', upTo: 0 };
@@ -1830,12 +1830,12 @@ async function maybeSummarize(charId) {
     summarizing[charId] = true;
     try {
         const chunk = hist.slice(upTo, target).filter(m => m.role === 'user' || m.role === 'assistant').map(m => (m.role === 'user' ? '我' : c.name) + '：' + String(m.content)).join('\n');
-        const text = await chatCompletion([
+        const text = await (window.memCompletion || chatCompletion)([
             { role: 'system', content: '你是对话记忆整理助手。' },
-            { role: 'user', content: '已有的长期记忆：\n' + (mem.text || '（无）') + '\n\n新的聊天记录：\n' + chunk + '\n\n请把已有记忆和新聊天里值得长期记住的内容合并成一份新的记忆，用第三人称简洁记录：重要事件、我们之间的约定与关系变化、我透露的个人信息和喜好、TA的承诺与情绪变化。不超过400字，直接输出记忆内容，不要加标题。' + memGuardText(c) }
+            { role: 'user', content: '已有的长期记忆：\n' + (mem.text || '（无）') + '\n\n新的聊天记录：\n' + chunk + '\n\n请把已有记忆和新聊天里值得长期记住的内容合并成一份新的记忆，用第三人称简洁记录：重要事件、我们之间的约定与关系变化、我透露的个人信息和喜好、TA的承诺与情绪变化。' + (window.mq?mq('不超过400字','不超过800字，重要的事宁可多写也别漏'):'不超过400字') + '，直接输出记忆内容，不要加标题。' + memGuardText(c) }
         ], 0.5);
         const chars = getChars(), cc = chars.find(x => x.id === charId);
-        if (cc && String(text).trim()) { cc.memory = { text: String(text).trim().slice(0, 800), upTo: target, ts: Date.now() }; saveChars(chars); }
+        if (cc && String(text).trim()) { cc.memory = { text: String(text).trim().slice(0, (window.mq?mq(800,1600):800)), upTo: target, ts: Date.now() }; saveChars(chars); }
     } catch (e) {}
     summarizing[charId] = false;
 }
@@ -3355,7 +3355,7 @@ async function askGroup(gid, nudge) {
     const myName = store.getItem('myName') || '我';
     let sys = '微信群聊《' + groupDisplayName(g) + '》。群成员：\n' + members.map(m => '- ' + m.name + '：' + charProfileText(m)).join('\n');
     const gw = (g.worldIds && g.worldIds.length) ? g.worldIds : Array.from(new Set([].concat.apply([], members.map(worldIdsOfChar))));
-    const gwt = worldPromptFor(gw, (g.chatHistory || []).slice(-6).map(m => String(m.content)).join('\n'));
+    const gwt = worldPromptFor(gw, (g.chatHistory || []).slice(-12).map(m => String(m.content)).join('\n'));
     if (gwt) sys += '\n\n【世界书设定】：\n' + gwt;
     if (timeClock()) sys += '\n\n【当前时间】' + timeContext() + gapText(g.chatHistory) + '\n' + timeRuleFor();
     try {   // 群聊以前完全没有性别信息：男生常被写成「她」。这里把每个人的性别列清楚
@@ -4345,7 +4345,7 @@ function saveGlobalWorld(d) { try { store.setItem('worldbookGlobal', JSON.string
 function worldIdsOfChar(c) { return (c && Array.isArray(c.worldIds)) ? c.worldIds : []; }
 function recentCtx(c, extra) {
     const h = (c && c.chatHistory) || [];
-    return h.slice(-6).map(m => String(m.content)).join('\n') + '\n' + (extra || '');
+    return h.slice(-12).map(m => String(m.content)).join('\n') + '\n' + (extra || '');   // 关键词触发词条：回看最近 12 条（以前是 6 条，词条很容易因为刚好没提到而漏掉）
 }
 
 // ---- 词条：关键词触发（不填触发词 = 常驻） ----

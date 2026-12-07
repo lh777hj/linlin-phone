@@ -147,11 +147,11 @@
 
     /* ============ ⑥ 记忆：钉住 + 近期记忆册 + 长期记忆 ============ */
     const XMem = (function () {
-        const busy = {};
+        const busy = {}, failAt = {};   // failAt：整理失败后冷却 5 分钟，避免接口出问题时每回复一条就重新调用、重复收费
         const auto = () => sget('xmAuto', '1') !== '0';
         const every = () => (window.XFloor ? XFloor.every() : 4);   // v162：按「楼」算（一楼 = 你说一轮 + TA 回一轮）
         const book = (c) => { const b = c.memBook || {}; return { items: Array.isArray(b.items) ? b.items : [], pin: String(b.pin || ''), up: b.up == null ? ((c.memory && c.memory.upTo) || 0) : b.up }; };
-        const plain = (m) => String(m.content == null ? '' : m.content).replace(/^\[(?:语音消息|语音)\]/, '（语音）').replace(/^\[图片:[^\]]*\]/, '（图片）').replace(/^\[表情包:[^\]]*\]/, '（表情包）').replace(/\s+/g, ' ').slice(0, 160);
+        const plain = (m) => String(m.content == null ? '' : m.content).replace(/^\[(?:语音消息|语音)\]/, '（语音）').replace(/^\[图片:[^\]]*\]/, '（图片）').replace(/^\[表情包:[^\]]*\]/, '（表情包）').replace(/\s+/g, ' ').slice(0, (window.mq?mq(160,1200):160));
         const FOLD_AT = 14, FOLD_N = 8;
 
         // 写进每次聊天的提示词（短、有上限，不会越积越长把聊天拖慢）
@@ -178,14 +178,14 @@
             const first = slice[0], last = slice[slice.length - 1];
             const range = first.ts && last.ts ? fmt(first.ts) + (new Date(first.ts).toDateString() === new Date(last.ts).toDateString() ? '–' + pad(new Date(last.ts).getHours()) + ':' + pad(new Date(last.ts).getMinutes()) : ' 至 ' + fmt(last.ts)) : '';
             let chunk = slice.map((m) => (m.role === 'user' ? '我' : c.name) + '：' + plain(m)).join('\n');
-            if (chunk.length > 3600) chunk = chunk.slice(0, 3600);
-            const out = await chatCompletion([
+            { const cap = Math.max((window.mq?mq(3600,16000):3600), slice.length * (window.mq?mq(160,1200):160) + 200); if (chunk.length > cap) chunk = chunk.slice(0, cap); }
+            const out = await (window.memCompletion || chatCompletion)([
                 { role: 'system', content: '你是对话记忆整理助手，只输出整理结果本身，不要解释。' },
-                { role: 'user', content: '下面是「我」和' + c.name + '的一段' + (md === 'off' ? '线下面对面相处（小说式叙述）的记录' : md === 'on' ? '线上手机聊天记录' : '聊天记录') + (range ? '（' + range + '）' : '') + '。请整理成一条「近期记忆」：第三人称，100字以内，只记以后值得想起来的内容——发生了什么事、约定与承诺、情绪和关系的变化、我透露的个人信息与喜好、' + c.name + '说过的重要的话。寒暄闲聊不要记。如果这段几乎没有值得记的内容，只输出一个字：无' + (window.memGuardText ? memGuardText(c) : '') + '\n\n聊天记录：\n' + chunk }
+                { role: 'user', content: '下面是「我」和' + c.name + '的一段' + (md === 'off' ? '线下面对面相处（小说式叙述）的记录' : md === 'on' ? '线上手机聊天记录' : '聊天记录') + (range ? '（' + range + '）' : '') + '。请整理成一条「近期记忆」：第三人称，' + (window.mq?mq('100字以内','200字以内，信息写全：谁、什么时候、做了什么、说了什么、结果如何'):'100字以内').replace(/\d+字以内/, (m) => (parseInt(m, 10) + Math.max(0, Math.ceil(slice.length / 12) - 1) * 60) + '字以内') + '，只记以后值得想起来的内容——发生了什么事、约定与承诺、情绪和关系的变化、我透露的个人信息与喜好、' + c.name + '说过的重要的话。寒暄闲聊不要记。如果这段几乎没有值得记的内容，只输出一个字：无' + (window.memGuardText ? memGuardText(c) : '') + '\n\n聊天记录：\n' + chunk }
             ], 0.4);
             let t = String(out || '').replace(/^[\s\S]*?近期记忆[:：]\s*/, '').replace(/\s+/g, ' ').trim();
             if (!t || /^无[。.!！]?$/.test(t)) return { range: range, text: '' };
-            return { range: range, text: t.slice(0, 140) };
+            return { range: range, text: t.slice(0, (window.mq?mq(140,400):140) + Math.max(0, Math.ceil(slice.length / 12) - 1) * 80) };
         }
 
         async function fold(charId) {   // 记忆册太长了：把最老的几条并进「长期记忆」
@@ -195,18 +195,19 @@
             const old = pool.slice(0, FOLD_N); if (old.length < 4) return;
             let text = '';
             try {
-                text = String(await chatCompletion([
+                text = String(await (window.memCompletion || chatCompletion)([
                     { role: 'system', content: '你是对话记忆整理助手，只输出整理结果本身。' },
-                    { role: 'user', content: '已有的长期记忆：\n' + ((c.memory && c.memory[field]) || '（无）') + '\n\n要并进去的较早的记忆：\n' + old.map((x) => '- ' + (x.range || fmt(x.ts)) + '：' + x.text).join('\n') + '\n\n请合并成一份新的长期记忆：第三人称，条理清楚，保留重要事件、约定与承诺、关系变化、我的个人信息和喜好，去重，不超过900字。只输出记忆内容。如果已有的长期记忆里有和角色设定冲突的身份 / 职业说法（例如设定是大学生却写成上班），把它改回设定，不要保留。' + (window.memGuardText ? memGuardText(c) : '') }
+                    { role: 'user', content: '已有的长期记忆：\n' + ((c.memory && c.memory[field]) || '（无）') + '\n\n要并进去的较早的记忆：\n' + old.map((x) => '- ' + (x.range || fmt(x.ts)) + '：' + x.text).join('\n') + '\n\n请合并成一份新的长期记忆：第三人称，条理清楚，保留重要事件、约定与承诺、关系变化、我的个人信息和喜好，去重，' + (window.mq?mq('不超过900字','不超过1800字，不要为了压缩丢掉已有的细节'):'不超过900字') + '。只输出记忆内容。如果已有的长期记忆里有和角色设定冲突的身份 / 职业说法（例如设定是大学生却写成上班），把它改回设定，不要保留。' + (window.memGuardText ? memGuardText(c) : '') }
                 ], 0.4) || '').trim();
-            } catch (e) { text = ''; }
+            } catch (e) { text = ''; failAt['f' + charId] = Date.now(); }
             if (!text) return;
             const ids = old.map((x) => x.id);
-            await save(charId, (bb, cc) => { bb.items = bb.items.filter((x) => ids.indexOf(x.id) < 0); const o = {}; o[field] = text.slice(0, 1600); cc.memory = Object.assign({}, cc.memory || {}, o, { ts: Date.now() }); });
+            await save(charId, (bb, cc) => { bb.items = bb.items.filter((x) => ids.indexOf(x.id) < 0); const o = {}; o[field] = text.slice(0, (window.mq?mq(1600,3200):1600)); cc.memory = Object.assign({}, cc.memory || {}, o, { ts: Date.now() }); });
         }
 
         async function summarize(charId, force) {
-            if (!API_KEY || busy[charId]) return 0;
+            if (!(window.memReady ? memReady() : API_KEY) || busy[charId]) return 0;
+            if (!force && Date.now() - (failAt[charId] || 0) < 5 * 60000) return 0;
             let c = getChar(charId); if (!c) return 0;
             busy[charId] = true; let made = 0;
             try {
@@ -218,7 +219,7 @@
                     const F = XFloor.calc(hist), tgtFl = F.total - (force ? 1 : XFloor.keep()), target = tgtFl >= 1 ? XFloor.startIdx(F, tgtFl + 1) : 0;
                     const upFl = XFloor.floorOfUp(F, up), pend = target > up ? tgtFl - upFl : 0;
                     if (pend < (force ? 1 : every())) { if (up !== b.up) await save(charId, (bb) => { bb.up = up; }); break; }
-                    const nF = Math.min(pend, force ? 6 : Math.min(every(), 12));      // 一条记忆最多管 12 楼，攒了很多的话分几次
+                    const nF = Math.min(pend, 60);      // 一次调用把攒下的楼一口气整理成一条（不再按 12 / 6 楼硬拆，省额度）
                     const end = Math.min(target, XFloor.startIdx(F, upFl + nF + 1)), fl0 = F.fl[up], fl1 = F.fl[end - 1];
                     const slice = hist.slice(up, end).filter((m) => m.role === 'user' || m.role === 'assistant');
                     // 独立模式：线上 / 线下的聊天分开各整理各的；同步模式：一起整理，条目也标上主要来自哪边
@@ -226,14 +227,14 @@
                     const groups = c.memSync === false ? [['on', slice.filter((m) => !isOff(m))], ['off', slice.filter(isOff)]].filter((g) => g[1].length) : [[slice.some(isOff) && slice.some((m) => !isOff(m)) ? 'both' : (slice.some(isOff) ? 'off' : 'on'), slice]];
                     const notes = []; let failed = false;
                     for (const g of groups) { try { const n = await noteOf(c, g[1], g[0]); notes.push({ md: g[0], n: n, sl: g[1] }); } catch (e) { failed = true; break; } }
-                    if (failed) break;
+                    if (failed) { failAt[charId] = Date.now(); break; }
                     await save(charId, (bb) => {
                         bb.up = end;
                         notes.forEach((o, gi) => { if (o.n.text) { bb.items.push({ id: 'mb' + Date.now().toString(36) + round + gi, ts: (o.sl[o.sl.length - 1] && o.sl[o.sl.length - 1].ts) || Date.now(), range: o.n.range, text: o.n.text, md: o.md, fl: [fl0, fl1] }); made++; } });
                     });
                     if (!force && end >= target) break;
                 }
-                const c2 = getChar(charId); if (c2 && book(c2).items.filter((x) => !x.star).length > FOLD_AT) await fold(charId);
+                const c2 = getChar(charId); if (c2 && book(c2).items.filter((x) => !x.star).length > FOLD_AT && Date.now() - (failAt['f' + charId] || 0) > 5 * 60000) await fold(charId);
             } catch (e) { }
             busy[charId] = false;
             try { renderPanel(); } catch (e) { }
@@ -258,17 +259,18 @@
             box.innerHTML = '<p class="section-title">永远记住（钉住的记忆）</p><textarea id="xmPin" class="input-textarea" style="min-height:64px" maxlength="500" placeholder="你特意要 TA 记住的事，每次聊天都会带上。例如：我对花生过敏；我们的纪念日是 3 月 14 日；叫我小满。"></textarea>'
                 + '<p class="section-title">近期记忆册（自动总结）</p><div class="cell-group">'
                 + '<div class="cell-item"><span>自动总结近期聊天</span><input type="checkbox" id="xmAuto" class="ios-switch"></div>'
-                + '<div class="cell-item"><span>每新增多少楼整理一次</span><select id="xmEvery" class="input-text" style="width:auto;margin:0"><option value="2">2 楼</option><option value="3">3 楼</option><option value="4">4 楼</option><option value="6">6 楼</option><option value="8">8 楼</option><option value="12">12 楼</option><option value="20">20 楼</option></select></div>'
+                + '<div class="cell-item"><span>每新增多少楼整理一次</span><div style="display:flex;align-items:center;gap:4px"><input type="number" id="xmEvery" class="input-text" style="width:60px;margin:0;text-align:center" min="1" max="60" step="1" inputmode="numeric"><span style="font-size:13px;color:var(--text-sub)">楼</span></div></div>'
                 + '<div class="cell-item"><span>最近多少楼保留原话</span><select id="xmKeep" class="input-text" style="width:auto;margin:0"><option value="3">3 楼</option><option value="4">4 楼</option><option value="6">6 楼</option><option value="8">8 楼</option><option value="12">12 楼</option></select></div></div>'
                 + '<div id="xmList"></div><p id="xmStat" class="hint-line"></p>'
                 + '<button id="xmNow" class="btn-small">立即整理一次</button><button id="xmAdd" class="btn-small">手动加一条</button>'
                 + '<p class="hint-line">分三层：最近几楼的原话（短期，留多少楼可以在上面设置）→ 记忆册里一条条的小结（近期，最多 14 条）→ 更早的会自动并进上面的「长期记忆」。★ 钉住的小结不会被并走。</p>';
             anchor.insertAdjacentElement('afterend', box);
             $('xmAuto').onchange = (e) => store.setItem('xmAuto', e.target.checked ? '1' : '0');
-            $('xmEvery').onchange = (e) => { store.setItem('xmEvF', e.target.value); renderPanel(); try { if (window.XFloor) XFloor.render(); } catch (er) { } };
+            $('xmEvery').onchange = (e) => { const v = Math.max(1, Math.min(60, parseInt(e.target.value, 10) || 4)); e.target.value = String(v); store.setItem('xmEvF', String(v)); renderPanel(); try { if (window.XFloor) XFloor.render(); } catch (er) { } };
+            $('xmEvery').onblur = (e) => { const v = Math.max(1, Math.min(60, parseInt(e.target.value, 10) || 4)); if (String(v) !== e.target.value) { e.target.value = String(v); store.setItem('xmEvF', String(v)); try { if (window.XFloor) XFloor.render(); } catch (er) { } } };
             $('xmKeep').onchange = (e) => { store.setItem('xmKeepF', e.target.value); renderPanel(); try { if (window.XFloor) XFloor.render(); } catch (er) { } };
             $('xmPin').addEventListener('change', async () => { const id = currentChatCharId; if (!id) return; await save(id, (bb) => { bb.pin = $('xmPin').value.trim().slice(0, 500); }); });
-            $('xmNow').onclick = async () => { const id = currentChatCharId; if (!id) return; if (!API_KEY) { uiAlert('请先在设置里填 API Key'); return; } $('xmNow').disabled = true; $('xmStat').textContent = '正在整理…'; const n = await summarize(id, true); $('xmNow').disabled = false; renderPanel(); uiAlert(n ? '整理好了，新增 ' + n + ' 条' : '没有需要整理的新内容', 1800); };
+            $('xmNow').onclick = async () => { const id = currentChatCharId; if (!id) return; if (!(window.memReady ? memReady() : API_KEY)) { uiAlert('请先在设置里填 API Key'); return; } $('xmNow').disabled = true; $('xmStat').textContent = '正在整理…'; const n = await summarize(id, true); $('xmNow').disabled = false; renderPanel(); uiAlert(n ? '整理好了，新增 ' + n + ' 条' : '没有需要整理的新内容', 1800); };
             $('xmAdd').onclick = async () => { const id = currentChatCharId; if (!id) return; const t = await uiPrompt('写一条你希望 TA 记住的事：'); if (!t || !String(t).trim()) return; await save(id, (bb) => { bb.items.push({ id: 'mb' + Date.now().toString(36), ts: Date.now(), range: fmt(Date.now()), text: String(t).trim().slice(0, 600), star: true }); }); renderPanel(); };
             $('xmList').addEventListener('click', async (e) => {
                 const btn = e.target.closest('button[data-a]'); if (!btn) return; const row = btn.closest('.xm-item'), id = currentChatCharId, mid = row && row.dataset.id; if (!id || !mid) return;
